@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import './style.css';
-import { getTelemetry } from "./thingsboard";
+
 const app = document.querySelector<HTMLDivElement>('#app')!;
 
 app.innerHTML = `
@@ -26,6 +26,7 @@ input[type=range]{width:100%;accent-color:#facc15}
 .metric strong{display:block;font-size:25px;margin-top:8px;color:#facc15}
 .chart-title{margin-top:20px;color:#d7e5f4}
 #message{color:#72f0bd;margin-top:15px}
+#connection{color:#b8c9dc;font-size:13px;margin-top:8px}
 @media(max-width:750px){.layout{grid-template-columns:1fr}#scene{height:330px}}
 </style>
 
@@ -65,6 +66,7 @@ input[type=range]{width:100%;accent-color:#facc15}
    </div>
 
    <p id="message">✓ Panel operating normally</p>
+   <p id="connection">ThingsBoard: Waiting to send simulation data...</p>
   </section>
  </div>
 </div>
@@ -135,6 +137,7 @@ panel.add(surface);
 
 // Solar cell grid
 const gridMaterial = new THREE.LineBasicMaterial({ color: 0x83c5f5 });
+
 for (let x = -2.5; x <= 2.51; x += 1) {
   const line = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([
@@ -145,6 +148,7 @@ for (let x = -2.5; x <= 2.51; x += 1) {
   );
   panel.add(line);
 }
+
 for (let y = -1; y <= 1.01; y += 1) {
   const line = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([
@@ -179,6 +183,7 @@ function updateSize() {
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
 }
+
 window.addEventListener('resize', updateSize);
 updateSize();
 
@@ -186,17 +191,94 @@ const sunSlider = document.getElementById('sun') as HTMLInputElement;
 const shadeSlider = document.getElementById('shade') as HTMLInputElement;
 const tempSlider = document.getElementById('temp') as HTMLInputElement;
 
+let telemetryTimer: ReturnType<typeof setTimeout>;
+
+async function sendSimulationTelemetry() {
+  const irradiance = Number(sunSlider.value);
+  const shading = Number(shadeSlider.value);
+  const temperature = Number(tempSlider.value);
+
+  const remaining = 1 - shading / 100;
+  const temperatureFactor = Math.max(
+    0.5,
+    1 - 0.004 * (temperature - 25)
+  );
+
+  const power =
+    ((100 * irradiance) / 1000) *
+    remaining *
+    temperatureFactor;
+
+  const voltage =
+    18 *
+    (0.9 + (0.1 * irradiance) / 1000) *
+    (1 - 0.002 * (temperature - 25));
+
+  const current = voltage > 0 ? power / voltage : 0;
+
+  const telemetry = {
+    "voltage": Number(voltage.toFixed(2)),
+    "Current mA": Number((current * 1000).toFixed(2)),
+    "Power mW": Number((power * 1000).toFixed(2)),
+    "lux": Math.round(irradiance * 100)
+  };
+
+  const connection = document.getElementById('connection')!;
+
+  try {
+    const response = await fetch('/api/telemetry', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(telemetry)
+    });
+
+    if (!response.ok) {
+      const error = await response.text();
+      connection.textContent = 'ThingsBoard: Sending failed';
+      console.error('ThingsBoard error:', error);
+      return;
+    }
+
+    connection.textContent = 'ThingsBoard: Simulation data sent successfully';
+    console.log('Simulation telemetry sent:', telemetry);
+
+  } catch (error) {
+    connection.textContent = 'ThingsBoard: Connection failed';
+    console.error('Sending simulation failed:', error);
+  }
+}
+
+function scheduleTelemetry() {
+  clearTimeout(telemetryTimer);
+
+  telemetryTimer = setTimeout(() => {
+    sendSimulationTelemetry();
+  }, 700);
+}
+
 function updateSimulation() {
   const irradiance = Number(sunSlider.value);
   const shading = Number(shadeSlider.value);
   const temperature = Number(tempSlider.value);
 
   const remaining = 1 - shading / 100;
-  const temperatureFactor = Math.max(0.5, 1 - 0.004 * (temperature - 25));
+  const temperatureFactor = Math.max(
+    0.5,
+    1 - 0.004 * (temperature - 25)
+  );
 
-  const power = ((100 * irradiance) / 1000) * remaining * temperatureFactor;
+  const power =
+    ((100 * irradiance) / 1000) *
+    remaining *
+    temperatureFactor;
+
   const voltage =
-    18 * (0.9 + (0.1 * irradiance) / 1000) * (1 - 0.002 * (temperature - 25));
+    18 *
+    (0.9 + (0.1 * irradiance) / 1000) *
+    (1 - 0.002 * (temperature - 25));
+
   const current = voltage > 0 ? power / voltage : 0;
   const efficiency = power;
 
@@ -204,9 +286,12 @@ function updateSimulation() {
   document.getElementById('shadeValue')!.textContent = shading + '%';
   document.getElementById('tempValue')!.textContent = temperature + '°C';
 
-  document.getElementById('voltage')!.textContent = voltage.toFixed(1) + ' V';
-  document.getElementById('current')!.textContent = current.toFixed(2) + ' A';
-  document.getElementById('power')!.textContent = power.toFixed(1) + ' W';
+  document.getElementById('voltage')!.textContent =
+    voltage.toFixed(1) + ' V';
+  document.getElementById('current')!.textContent =
+    current.toFixed(2) + ' A';
+  document.getElementById('power')!.textContent =
+    power.toFixed(1) + ' W';
   document.getElementById('efficiency')!.textContent =
     efficiency.toFixed(1) + '%';
 
@@ -218,17 +303,21 @@ function updateSimulation() {
   sunBall.visible = irradiance > 0;
 
   const message = document.getElementById('message')!;
+
   message.textContent =
     shading > 30
       ? '⚠️ Significant shading detected!'
       : irradiance < 200
       ? '⚠️ Low sunlight detected'
       : '✓ Panel operating normally';
+
+  scheduleTelemetry();
 }
 
 sunSlider.addEventListener('input', updateSimulation);
 shadeSlider.addEventListener('input', updateSimulation);
 tempSlider.addEventListener('input', updateSimulation);
+
 updateSimulation();
 
 function animate() {
@@ -236,11 +325,5 @@ function animate() {
   controls.update();
   renderer.render(scene, camera);
 }
+
 animate();
-getTelemetry()
-  .then((data) => {
-    console.log("ThingsBoard telemetry:", data);
-  })
-  .catch((error) => {
-    console.error("ThingsBoard error:", error);
-  });
