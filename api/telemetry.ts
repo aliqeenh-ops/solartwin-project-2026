@@ -1,17 +1,17 @@
 export default async function handler(req: any, res: any) {
-  if (req.method !== "GET") {
+  if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const apiKey = process.env.THINGSBOARD_API_KEY;
+  const token = process.env.THINGSBOARD_DEVICE_TOKEN;
 
-  if (!apiKey) {
-    return res.status(500).json({ error: "API key is missing" });
+  if (!token) {
+    return res.status(500).json({
+      error: "Device token is missing"
+    });
   }
 
-  const deviceId = "7e53f7f0-eaad-11f1-9a44-493a121968cd";
-
-  const keys = [
+  const allowedKeys = [
     "voltage",
     "Current mA",
     "Power mW",
@@ -19,22 +19,51 @@ export default async function handler(req: any, res: any) {
     "expected mW",
     "ina ok",
     "Bk ok"
-  ].join(",");
+  ];
+
+  const telemetry: Record<string, number | boolean> = {};
+
+  for (const key of allowedKeys) {
+    const value = req.body?.[key];
+
+    if (
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      telemetry[key] = value;
+    }
+  }
+
+  if (Object.keys(telemetry).length === 0) {
+    return res.status(400).json({
+      error: "No valid telemetry values received"
+    });
+  }
 
   try {
-    const url = new URL(
-      `https://thingsboard.cloud/api/plugins/telemetry/DEVICE/${deviceId}/values/timeseries`
-    );
-    url.searchParams.set("keys", keys);
-
-    const response = await fetch(url.toString(), {
-      headers: {
-        "X-Authorization": `ApiKey ${apiKey}`
+    const response = await fetch(
+      `https://thingsboard.cloud/api/v1/${token}/telemetry`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(telemetry)
       }
-    });
+    );
 
-    const data = await response.json();
-    return res.status(response.status).json(data);
+    if (!response.ok) {
+      const errorText = await response.text();
+      return res.status(response.status).json({
+        error: "ThingsBoard rejected telemetry",
+        details: errorText
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      sent: telemetry
+    });
 
   } catch (error) {
     return res.status(502).json({
