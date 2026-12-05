@@ -24,7 +24,6 @@ input[type=range]{width:100%;accent-color:#facc15}
 .metric{background:#1b3551;border-radius:12px;padding:15px}
 .metric small{color:#b8c9dc}
 .metric strong{display:block;font-size:25px;margin-top:8px;color:#facc15}
-.chart-title{margin-top:20px;color:#d7e5f4}
 #message{color:#72f0bd;margin-top:15px}
 #connection{color:#b8c9dc;font-size:13px;margin-top:8px}
 @media(max-width:750px){.layout{grid-template-columns:1fr}#scene{height:330px}}
@@ -59,9 +58,9 @@ input[type=range]{width:100%;accent-color:#facc15}
    <input id="temp" type="range" min="15" max="60" value="25">
 
    <div class="metrics">
-    <div class="metric"><small>Voltage</small><strong id="voltage">18.0 V</strong></div>
-    <div class="metric"><small>Current</small><strong id="current">4.44 A</strong></div>
-    <div class="metric"><small>Power</small><strong id="power">80 W</strong></div>
+    <div class="metric"><small>Voltage</small><strong id="voltage">14.4 V</strong></div>
+    <div class="metric"><small>Current</small><strong id="current">4.00 A</strong></div>
+    <div class="metric"><small>Power</small><strong id="power">57.6 W</strong></div>
     <div class="metric"><small>Efficiency</small><strong id="efficiency">80%</strong></div>
    </div>
 
@@ -191,36 +190,51 @@ const sunSlider = document.getElementById('sun') as HTMLInputElement;
 const shadeSlider = document.getElementById('shade') as HTMLInputElement;
 const tempSlider = document.getElementById('temp') as HTMLInputElement;
 
-let telemetryTimer: ReturnType<typeof setTimeout>;
-
-async function sendSimulationTelemetry() {
+// Shared simulation calculations
+function calculateSimulation() {
   const irradiance = Number(sunSlider.value);
   const shading = Number(shadeSlider.value);
   const temperature = Number(tempSlider.value);
 
+  const sunlightFactor = irradiance / 1000;
   const remaining = 1 - shading / 100;
+
   const temperatureFactor = Math.max(
     0.5,
     1 - 0.004 * (temperature - 25)
   );
 
-  const power =
-    ((100 * irradiance) / 1000) *
-    remaining *
-    temperatureFactor;
-
   const voltage =
-    18 *
-    (0.9 + (0.1 * irradiance) / 1000) *
-    (1 - 0.002 * (temperature - 25));
+    18 * sunlightFactor * remaining * temperatureFactor;
 
-  const current = voltage > 0 ? power / voltage : 0;
+  const current =
+    5 * sunlightFactor * remaining * temperatureFactor;
+
+  const power = voltage * current;
+
+  return {
+    irradiance,
+    shading,
+    temperature,
+    voltage,
+    current,
+    power,
+    remaining,
+    temperatureFactor,
+  };
+}
+
+// Send simulation values to ThingsBoard
+let telemetryTimer: ReturnType<typeof setTimeout>;
+
+async function sendSimulationTelemetry() {
+  const values = calculateSimulation();
 
   const telemetry = {
-    "voltage": Number(voltage.toFixed(2)),
-    "Current mA": Number((current * 1000).toFixed(2)),
-    "Power mW": Number((power * 1000).toFixed(2)),
-    "lux": Math.round(irradiance * 100)
+    voltage: Number(values.voltage.toFixed(2)),
+    "Current mA": Number((values.current * 1000).toFixed(2)),
+    "Power mW": Number((values.power * 1000).toFixed(2)),
+    lux: Math.round(values.irradiance * 100),
   };
 
   const connection = document.getElementById('connection')!;
@@ -229,9 +243,9 @@ async function sendSimulationTelemetry() {
     const response = await fetch('/api/telemetry', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
       },
-      body: JSON.stringify(telemetry)
+      body: JSON.stringify(telemetry),
     });
 
     if (!response.ok) {
@@ -241,9 +255,10 @@ async function sendSimulationTelemetry() {
       return;
     }
 
-    connection.textContent = 'ThingsBoard: Simulation data sent successfully';
-    console.log('Simulation telemetry sent:', telemetry);
+    connection.textContent =
+      'ThingsBoard: Simulation data sent successfully';
 
+    console.log('Simulation telemetry sent:', telemetry);
   } catch (error) {
     connection.textContent = 'ThingsBoard: Connection failed';
     console.error('Sending simulation failed:', error);
@@ -254,60 +269,50 @@ function scheduleTelemetry() {
   clearTimeout(telemetryTimer);
 
   telemetryTimer = setTimeout(() => {
-    sendSimulationTelemetry();
+    void sendSimulationTelemetry();
   }, 700);
 }
 
+// Update displayed values and 3D model
 function updateSimulation() {
-  const irradiance = Number(sunSlider.value);
-  const shading = Number(shadeSlider.value);
-  const temperature = Number(tempSlider.value);
+  const values = calculateSimulation();
 
-  const remaining = 1 - shading / 100;
-  const temperatureFactor = Math.max(
-    0.5,
-    1 - 0.004 * (temperature - 25)
-  );
+  document.getElementById('sunValue')!.textContent =
+    String(values.irradiance);
 
-  const power =
-    ((100 * irradiance) / 1000) *
-    remaining *
-    temperatureFactor;
+  document.getElementById('shadeValue')!.textContent =
+    values.shading + '%';
 
-  const voltage =
-    18 *
-    (0.9 + (0.1 * irradiance) / 1000) *
-    (1 - 0.002 * (temperature - 25));
-
-  const current = voltage > 0 ? power / voltage : 0;
-  const efficiency = power;
-
-  document.getElementById('sunValue')!.textContent = String(irradiance);
-  document.getElementById('shadeValue')!.textContent = shading + '%';
-  document.getElementById('tempValue')!.textContent = temperature + '°C';
+  document.getElementById('tempValue')!.textContent =
+    values.temperature + '°C';
 
   document.getElementById('voltage')!.textContent =
-    voltage.toFixed(1) + ' V';
+    values.voltage.toFixed(2) + ' V';
+
   document.getElementById('current')!.textContent =
-    current.toFixed(2) + ' A';
+    values.current.toFixed(2) + ' A';
+
   document.getElementById('power')!.textContent =
-    power.toFixed(1) + ' W';
+    values.power.toFixed(2) + ' W';
+
   document.getElementById('efficiency')!.textContent =
-    efficiency.toFixed(1) + '%';
+    (values.remaining * values.temperatureFactor * 100).toFixed(1) + '%';
 
-  shade.visible = shading > 0;
-  shade.scale.x = Math.max(0.15, shading / 35);
-  shade.position.x = -2.5 + (shading / 80) * 2.5;
+  shade.visible = values.shading > 0;
+  shade.scale.x = Math.max(0.15, values.shading / 35);
+  shade.position.x = -2.5 + (values.shading / 80) * 2.5;
 
-  sunLight.intensity = 0.2 + (irradiance / 1000) * 2.2;
-  sunBall.visible = irradiance > 0;
+  sunLight.intensity =
+    0.2 + (values.irradiance / 1000) * 2.2;
+
+  sunBall.visible = values.irradiance > 0;
 
   const message = document.getElementById('message')!;
 
   message.textContent =
-    shading > 30
+    values.shading > 30
       ? '⚠️ Significant shading detected!'
-      : irradiance < 200
+      : values.irradiance < 200
       ? '⚠️ Low sunlight detected'
       : '✓ Panel operating normally';
 
@@ -318,6 +323,7 @@ sunSlider.addEventListener('input', updateSimulation);
 shadeSlider.addEventListener('input', updateSimulation);
 tempSlider.addEventListener('input', updateSimulation);
 
+// Initial simulation update
 updateSimulation();
 
 function animate() {
